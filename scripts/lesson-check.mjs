@@ -89,6 +89,8 @@ function parseArgs(argv) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
+// Remote tests read the production URL from REMOTE_URL (jest inherits this process env).
+if (opts.remote) process.env.REMOTE_URL = opts.remote;
 const N = opts.lesson;
 const pad = (n) => String(n).padStart(2, '0');
 const lessonId = `l${pad(N)}`;
