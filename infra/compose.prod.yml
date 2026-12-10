@@ -1,0 +1,110 @@
+# Production stack: the same services as compose.yml, but prebuilt images from GHCR.
+# Lives on the server next to .env (POSTGRES_PASSWORD, DOMAIN; chmod 600).
+# IMAGE_TAG (git SHA) comes from deploy.sh:
+#   deploy.sh deploy <sha>   pull → run --rm migrate → up -d --wait api web
+# No defaults for required values: a missing variable stops compose instead of starting a wrong stack.
+name: chat
+
+x-logging: &logging
+  # Docker keeps container logs forever by default; rotate them before they fill the disk.
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '5'
+
+x-api-image: &api-image ghcr.io/vasiliypolyakov/ai-chat-api:${IMAGE_TAG:?IMAGE_TAG is required (git SHA)}
+
+x-api-env: &api-env
+  APP_ENV: production
+  APP_VERSION: ${IMAGE_TAG:?IMAGE_TAG is required (git SHA)}
+  DATABASE_URL: postgres://chat:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/chat
+  REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: chat
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+  # One-off job, same image as api: applies pending migrations and exits.
+  migrate:
+    image: *api-image
+    restart: 'no'
+    init: true
+    logging: *logging
+    environment: *api-env
+    command:
+      [
+        'node',
+        '/app/node_modules/typeorm/cli.js',
+        'migration:run',
+        '-d',
+        'dist/database/data-source.js',
+      ]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    image: *api-image
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    environment: *api-env
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/api/health']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    image: ghcr.io/vasiliypolyakov/ai-chat-web:${IMAGE_TAG:?IMAGE_TAG is required (git SHA)}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      # A domain name turns on automatic HTTPS (Let's Encrypt) and the HTTP → HTTPS redirect.
+      SITE_ADDRESS: ${DOMAIN:?DOMAIN is required}
+    ports:
+      - '80:80'
+      - '443:443'
+      # HTTP/3 (QUIC).
+      - '443:443/udp'
+    healthcheck:
+      # With a domain, :80 only redirects to HTTPS (308), and busybox wget would follow it to
+      # https://127.0.0.1 and fail on TLS. Check the status line of the :80 answer instead.
+      test:
+        [
+          'CMD-SHELL',
+          'wget -q -S -O /dev/null http://127.0.0.1:80/ 2>&1 | grep -qE "HTTP/[0-9.]+ (200|30[18])"',
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      # Certificates must survive restarts: Let's Encrypt limits duplicate certificates per week.
+      - caddy-data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  caddy-data:

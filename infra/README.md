@@ -9,7 +9,7 @@
 | `Caddyfile` | L03 | `/api/*` → `api:3000` (`flush_interval -1` для SSE), SPA fallback; з L04 — автоматичний TLS |
 | `compose.prod.yml` | L04 | Образи з GHCR за `IMAGE_TAG`, той самий `migrate`; з L14 — backup |
 | `cloud-init.yml` | L04 | Docker, користувач `deploy`, SSH лише за ключем |
-| `scripts/deploy.sh` | L04 | `deploy <sha>` / `rollback`, `DRY_RUN=1` |
+| `deploy.sh` | L04 | `deploy <sha>` / `rollback`, `DRY_RUN=1` |
 | `RUNBOOK.md` | L04 → L14 | deploy, rollback, restore, ротація секретів |
 | `scripts/backup.sh` | L14 | `pg_dump` → Cloudflare R2 |
 | `terraform/` | L13 | hcloud (сервер, firewall, ключі) + Cloudflare (DNS, R2) |
