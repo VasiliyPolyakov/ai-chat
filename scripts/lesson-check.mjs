@@ -89,6 +89,8 @@ function parseArgs(argv) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
+// Remote tests read the production URL from REMOTE_URL (jest inherits this process env).
+if (opts.remote) process.env.REMOTE_URL = opts.remote;
 const N = opts.lesson;
 const pad = (n) => String(n).padStart(2, '0');
 const lessonId = `l${pad(N)}`;
@@ -413,10 +415,32 @@ if (!isGitRepo) {
       warn(`[tooling] для ${rel} не знайдено коміт з тестами — цілісність не перевірено`);
       continue;
     }
-    const changed = git('diff', '--name-only', base, '--', rel)
+    // A squash merge also hides fix(tooling)/contract-migration commits made after the start tag:
+    // a file is unchanged if its content equals the version from any such commit (any ref).
+    const legalCommits = git(
+      'log',
+      '--all',
+      '--format=%H',
+      '-E',
+      `--grep=^test\\(${id}\\): (acceptance tests|contract migration)|^fix\\(tooling\\)`,
+      '--',
+      rel,
+    )
       .stdout.trim()
       .split('\n')
       .filter(Boolean);
+    const matchesLegalVersion = (file) => {
+      if (!existsSync(join(ROOT, file))) return false;
+      const blob = git('hash-object', '--', file).stdout.trim();
+      return legalCommits.some(
+        (c) => git('rev-parse', '-q', '--verify', `${c}:${file}`).stdout.trim() === blob,
+      );
+    };
+    const changed = git('diff', '--name-only', base, '--', rel)
+      .stdout.trim()
+      .split('\n')
+      .filter(Boolean)
+      .filter((file) => !matchesLegalVersion(file));
     const untracked = git('ls-files', '--others', '--exclude-standard', '--', rel)
       .stdout.trim()
       .split('\n')

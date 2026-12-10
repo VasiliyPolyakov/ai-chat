@@ -147,3 +147,71 @@ jobs:
           # Layer cache between runs, separate per image.
           cache-from: type=gha,scope=${{ matrix.app }}
           cache-to: type=gha,scope=${{ matrix.app }},mode=max
+
+  # Publishing job: ships the images built above to the server. Secrets live in the "prod" environment.
+  deploy:
+    # Skipped until the server exists. DOMAIN must be a repository variable: job-level `if`
+    # is evaluated before the environment is loaded, so environment variables are not visible here.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DOMAIN != ''
+    needs: [lint, typecheck, test, infra, gitleaks, smoke, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: prod
+      url: https://${{ vars.DOMAIN }}
+    # Merges deploy one after another; a running deploy (maybe mid-migration) is never cancelled.
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    env:
+      DOMAIN: ${{ vars.DOMAIN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: infra
+
+      # known_hosts comes from a secret: ssh-keyscan here would trust whoever answers first.
+      - name: SSH access
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.SSH_HOST || vars.DOMAIN }}
+          SSH_USER: ${{ secrets.SSH_USER || 'deploy' }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CONFIG
+          Host prod
+            HostName $SSH_HOST
+            User $SSH_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ConnectTimeout 15
+          CONFIG
+
+      - name: Copy deploy files
+        run: |
+          ssh prod 'mkdir -p ~/chat'
+          scp infra/compose.prod.yml infra/deploy.sh prod:chat/
+          ssh prod 'chmod 755 ~/chat/deploy.sh'
+
+      - name: Deploy
+        run: ssh prod "~/chat/deploy.sh deploy ${{ github.sha }}"
+
+      # Proof from the outside: HTTPS works and production runs exactly this commit.
+      - name: Check production version
+        run: |
+          for attempt in $(seq 1 10); do
+            version="$(curl -fsS --max-time 10 "https://$DOMAIN/api/health" | jq -r '.version')" || version=""
+            if [ "$version" = "${{ github.sha }}" ]; then
+              echo "Production runs $version"
+              exit 0
+            fi
+            echo "Attempt $attempt: version '$version', waiting"
+            sleep 5
+          done
+          echo "::error::https://$DOMAIN/api/health does not report ${{ github.sha }}"
+          exit 1

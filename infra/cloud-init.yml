@@ -1,0 +1,50 @@
+#cloud-config
+# First-boot setup for the production server (Ubuntu LTS):
+# user "deploy" with key-only SSH, no root login, Docker with the compose plugin.
+# Paste into Hetzner Console → server → Cloud config. Public keys only.
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+
+groups:
+  - docker
+
+users:
+  - name: deploy
+    shell: /bin/bash
+    groups: [docker]
+    # No password at all: login by key only, sudo without a password prompt.
+    lock_passwd: true
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCvPkXR3FKf8tFe7Bm3B7V7XxXEW+L0yVieVWV2Sgol6ip8Rz6gtmtK2YKl1aOkZPtZ866krnIa0kgefIxUg/u544SVPqGsfKbjtPIyB+0Vq2aVHXv7He8q06DrYPlsd6Lw8X9mlcJFl6Ryx9SjXj/IRAGrbefJswJ/p5GJHz7hCqDbie1VDuJgzSvw1dgPaoHyLgHBUd7W5bANUuihikwdpnjy34ljAt59fKXXjTdr89fKiEMCCs+T0aNKtgx4eqDW++6JdrfL8c6vVBJZ0C7k2pjvuruNirkny7ZQQJU5V1WS9pqp4lIyCB3OgKK6Xv+Yz+O0LFBjsAvf9rpDcjSLynJspY3olPD7KrMvVwYaI93JZ8WhbDljVtAlMuupG9udFn+X1d6zhcW5iYoGBjP5rpFoNYe5fvIWIH2XK74EdnRcNsawXs/ajdar8xGCs0Ey+LpOb5AaQDwRLxda27/+6QTVtLdiVf4RFfKeZV18kvSbNwNJ/XS+xBjZa7sFEiDNaGFq6NSw3Wp2MivDaOlJU2PJavv1Uq4Wil8vPeHQkkdLOl0Lgq3/2CALwJEldj8lTqM5Y+s3kLzu5TGaR3qa4rjGPReW9yjGrQ0Px9TQdTxKENa3dG+2FIoP4USj4Ud3feUNchvUpx829G8N9th+4VJjt6MoC3dGtgX8Mc2paQ==
+
+ssh_pwauth: false
+disable_root: true
+
+write_files:
+  # sshd uses the first value it reads, and sshd_config.d/*.conf is read in name order:
+  # "00-" wins over 50-cloud-init.conf and any later drop-in.
+  - path: /etc/ssh/sshd_config.d/00-hardening.conf
+    permissions: '0644'
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+
+runcmd:
+  # Docker Engine from the official apt repository (pinned to the distro release).
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - >-
+    sh -c 'echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc]
+    https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable"
+    > /etc/apt/sources.list.d/docker.list'
+  - apt-get update
+  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  - systemctl enable --now docker
+  - systemctl restart ssh
