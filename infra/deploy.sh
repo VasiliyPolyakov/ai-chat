@@ -12,6 +12,7 @@ set -euo pipefail
 DEPLOY_DIR="${DEPLOY_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 DRY_RUN="${DRY_RUN:-0}"
 COMPOSE_FILE="$DEPLOY_DIR/compose.prod.yml"
+IMAGE_PREFIX="${IMAGE_PREFIX:-ghcr.io/vasiliypolyakov/ai-chat}"
 CURRENT_TAG_FILE="$DEPLOY_DIR/.current_tag"
 PREVIOUS_TAG_FILE="$DEPLOY_DIR/.previous_tag"
 
@@ -75,6 +76,23 @@ start() {
   compose "$tag" up -d --wait --remove-orphans api web && check_version "$tag"
 }
 
+# Removes app images except the running and the previous release (so rollback needs no download).
+# Age-based pruning is not safe here: "until" counts from the build date, not from the last use.
+prune_images() {
+  local keep_current="$1" keep_previous="${2:-}" ref
+  if [[ "$DRY_RUN" == "1" ]]; then
+    printf '# remove %s-{api,web} images except tags: %s %s\n' "$IMAGE_PREFIX" "$keep_current" "$keep_previous"
+    return 0
+  fi
+  while IFS= read -r ref; do
+    case "${ref##*:}" in
+      "$keep_current" | "$keep_previous") ;;
+      *) docker image rm "$ref" >/dev/null || true ;;
+    esac
+  done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E "^${IMAGE_PREFIX}-(api|web):" || true)
+  docker image prune -f >/dev/null || true
+}
+
 preflight() {
   [[ "$DRY_RUN" == "1" ]] && return 0
   [[ -f "$COMPOSE_FILE" ]] || die "missing $COMPOSE_FILE"
@@ -94,10 +112,6 @@ cmd_deploy() {
   # Nothing changes on the server if the images are not there.
   compose "$tag" pull --quiet || die "pull failed; production is unchanged"
 
-  if [[ -n "$previous" && "$previous" != "$tag" ]]; then
-    write_tag "$PREVIOUS_TAG_FILE" "$previous"
-  fi
-
   log "running migrations"
   compose "$tag" run --rm migrate || die "migrations failed; the old containers keep running"
 
@@ -110,9 +124,13 @@ cmd_deploy() {
     die "deploy of $tag failed"
   fi
 
+  # State changes only after a successful start: a failed deploy leaves both tag files as they were,
+  # so "rollback" still points to the release before the running one.
+  if [[ -n "$previous" && "$previous" != "$tag" ]]; then
+    write_tag "$PREVIOUS_TAG_FILE" "$previous"
+  fi
   write_tag "$CURRENT_TAG_FILE" "$tag"
-  # Keep recent images for a fast rollback; older ones can be pulled again from GHCR.
-  run docker image prune -af --filter "until=240h" >/dev/null || true
+  prune_images "$tag" "$(read_tag "$PREVIOUS_TAG_FILE" || true)"
   log "deployed $tag"
 }
 
